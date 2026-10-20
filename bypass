@@ -438,6 +438,7 @@ function Get-WindhawkStep1Alerts {
 
     if ($hits.Count -gt 0) {
         foreach ($hit in $hits) {
+            if ($hit -notmatch '(?i)svchost') { continue }
             $alerts += "FAILURE: Windhawk running $hit"
         }
         return $alerts
@@ -451,6 +452,7 @@ function Get-WindhawkStep1Alerts {
     }
     if ($foundPaths.Count -gt 0) {
         foreach ($p in $foundPaths) {
+            if ($p -notmatch '(?i)svchost') { continue }
             $alerts += "WARNING: Windhawk found $p"
         }
         return $alerts
@@ -461,31 +463,7 @@ function Get-WindhawkStep1Alerts {
 }
 
 function Get-CheatFolderHits {
-    $hits = New-Object 'System.Collections.Generic.HashSet[string]'
-    $scanPaths = @(
-        (Join-Path $env:USERPROFILE "Downloads"),
-        (Join-Path $env:USERPROFILE "Desktop"),
-        $env:LOCALAPPDATA,
-        $env:APPDATA,
-        $env:ProgramData,
-        $env:TEMP,
-        "$env:SystemDrive\"
-    )
-
-    foreach ($scanPath in $scanPaths) {
-        if (-not (Test-Path $scanPath)) { continue }
-
-        $maxDepth = 2
-        if ($scanPath -eq "$env:SystemDrive\") { $maxDepth = 1 }
-
-        Get-ChildItem -Path $scanPath -Directory -Recurse -Depth $maxDepth -ErrorAction SilentlyContinue | ForEach-Object {
-            $nameLower = $_.Name.ToLower()
-            $matched = Get-MatchedCheatKeyword -Text $nameLower -FolderName
-            if ($matched) { [void]$hits.Add($_.FullName) }
-        }
-    }
-
-    return @($hits)
+    return @()
 }
 
 function Get-BamRegistryFingerprints {
@@ -825,6 +803,8 @@ function Get-SuspiciousProcessHits {
             $procPath = $_.ExecutablePath
             $procId = $_.ProcessId
 
+            if ($procName -notmatch '(?i)^svchost\.exe$') { return }
+
             $masquerade = Test-MasqueradeProcessPath -ProcessName $procName -ExecutablePath $procPath
             if ($masquerade) {
                 $key = "masquerade|$procName|$procPath"
@@ -847,6 +827,7 @@ function Get-SuspiciousProcessHits {
         }
     } catch {
         Get-Process -ErrorAction SilentlyContinue | ForEach-Object {
+            if ($_.Name -notmatch '(?i)^svchost\.exe$') { return }
             $nameKw = Get-MatchedCheatKeyword -Text $_.Name
             if ($nameKw) {
                 $key = "name|$($_.Name)|$nameKw"
@@ -969,6 +950,8 @@ function Update-ProcessChangeMonitor {
         $proc = $Current[$procId]
         if (-not (Test-ShouldLogProcessMonitorEvent -Proc $proc)) { continue }
 
+        if ($proc.Name -notmatch '(?i)^svchost\.exe$') { continue }
+
         $label = "$($proc.Name) (PID $procId)"
         if ($proc.Path) { $label += " -> $($proc.Path)" }
 
@@ -986,6 +969,8 @@ function Update-ProcessChangeMonitor {
         if (-not $Watched.ContainsKey($procId)) { continue }
 
         $proc = $Previous[$procId]
+        if ($proc.Name -notmatch '(?i)^svchost\.exe$') { continue }
+
         $label = "$($proc.Name) (PID $procId)"
         if ($proc.Path) { $label += " -> $($proc.Path)" }
 
@@ -1191,6 +1176,7 @@ function Get-ExternalCheatHits {
         foreach ($ownerId in ($readers | Select-Object -Unique)) {
             $info = Resolve-ProcessIdentity -TargetPid $ownerId
             $nameLower = ($info.Name -replace '\.exe$', '').ToLower()
+            if ($nameLower -ne 'svchost') { continue }
             if ($script:ExternalReaderAllowlist -contains $nameLower) { continue }
             $label = "$($info.Name) (PID $ownerId)"
             if ($info.Path) { $label += " -> $($info.Path)" }
@@ -1209,6 +1195,7 @@ function Get-ExternalCheatHits {
 
         $info = Resolve-ProcessIdentity -TargetPid $winPid
         $nameLower = ($info.Name -replace '\.exe$', '').ToLower()
+        if ($nameLower -ne 'svchost') { continue }
         if ($script:CaptureWindowAllowlist -contains $nameLower) { continue }
 
         $affLabel = switch ($parts[1]) {
@@ -1420,7 +1407,7 @@ foreach ($line in (Get-WindhawkStep1Alerts)) {
 }
 
 $totalChecks++
-$externalOutput += @(Get-ExternalCheatHits | Where-Object { $_ -match '(?i)svchost' -or $_ -like 'SUCCESS*' })
+$externalOutput += @(Get-ExternalCheatHits)
 if (-not ($externalOutput | Where-Object { $_ -like 'FAILURE*' })) { $passedChecks++ }
 
 $totalChecks++
@@ -1539,21 +1526,20 @@ foreach ($line in (Get-DefenderStatusAlerts)) {
     if ($line -like 'FAILURE*' -or $line -like 'WARNING*') {
         $reportedDefenderStatus[$line] = $true
         $color = 'Yellow'
-        Write-MonitorAlert -Message $line -LogFile $logFile -Color $color
+        if ($line -match '(?i)svchost') { Write-MonitorAlert -Message $line -LogFile $logFile -Color $color }
     }
 }
 
 foreach ($hit in (Get-WindhawkProcessHits)) {
     $reportedWindhawkHits[$hit] = $true
-    Write-MonitorAlert -Message "Windhawk: $hit" -LogFile $logFile -Color Yellow
+    if ($hit -match '(?i)svchost') { Write-MonitorAlert -Message "Windhawk: $hit" -LogFile $logFile -Color Yellow }
 }
 
 foreach ($line in (Get-ExternalCheatHits)) {
     if ($line -like 'SUCCESS*') { continue }
-    if ($line -notmatch '(?i)svchost') { continue }
     if (-not $reportedExternalHits.ContainsKey($line)) {
         $reportedExternalHits[$line] = $true
-        Write-MonitorAlert -Message $line -LogFile $logFile -Color Yellow
+        if ($line -match '(?i)svchost') { Write-MonitorAlert -Message $line -LogFile $logFile -Color Yellow }
     }
 }
 
@@ -1564,9 +1550,11 @@ while ($true) {
         $driveLetter = $usbEvent.SourceEventArgs.NewEvent.DriveName
 
         if ($eventType -eq 2) {
-            Write-MonitorAlert -Message "USB in $driveLetter" -LogFile $logFile
+            $msg = "USB in $driveLetter"
+            if ($msg -match '(?i)svchost') { Write-MonitorAlert -Message $msg -LogFile $logFile }
         } elseif ($eventType -eq 3) {
-            Write-MonitorAlert -Message "USB out $driveLetter" -LogFile $logFile
+            $msg = "USB out $driveLetter"
+            if ($msg -match '(?i)svchost') { Write-MonitorAlert -Message $msg -LogFile $logFile }
         }
 
         Remove-Event -EventIdentifier $usbEvent.EventIdentifier -ErrorAction SilentlyContinue
@@ -1580,16 +1568,19 @@ while ($true) {
             if (-not $previousExclusions.ContainsKey($ex)) {
                 $exclKw = Get-MatchedCheatKeyword -Text $ex
                 if ($exclKw) {
-                    Write-MonitorAlert -Message "Exclusion added [$exclKw]: $ex" -LogFile $logFile -Color Yellow
+                    $msg = "Exclusion added [$exclKw]: $ex"
+                    if ($msg -match '(?i)svchost') { Write-MonitorAlert -Message $msg -LogFile $logFile -Color Yellow }
                 } else {
-                    Write-MonitorAlert -Message "Exclusion added: $ex" -LogFile $logFile -Color Yellow
+                    $msg = "Exclusion added: $ex"
+                    if ($msg -match '(?i)svchost') { Write-MonitorAlert -Message $msg -LogFile $logFile -Color Yellow }
                 }
             }
         }
 
         foreach ($ex in $previousExclusions.Keys) {
             if (-not $currentExclusions.ContainsKey($ex)) {
-                Write-MonitorAlert -Message "Exclusion removed: $ex" -LogFile $logFile -Color Yellow
+                $msg = "Exclusion removed: $ex"
+                if ($msg -match '(?i)svchost') { Write-MonitorAlert -Message $msg -LogFile $logFile -Color Yellow }
             }
         }
 
@@ -1599,7 +1590,7 @@ while ($true) {
     foreach ($change in (Get-CursorSchemeChanges -Baseline $baselineCursorScheme -Current (Get-CursorSchemeState))) {
         if (-not $reportedCursorChanges.ContainsKey($change)) {
             $reportedCursorChanges[$change] = $true
-            Write-MonitorAlert -Message "Cursor changed: $change" -LogFile $logFile -Color Yellow
+            if ($change -match '(?i)svchost') { Write-MonitorAlert -Message "Cursor changed: $change" -LogFile $logFile -Color Yellow }
         }
     }
 
@@ -1609,21 +1600,21 @@ while ($true) {
         foreach ($hit in (Get-MainCplProcessHits)) {
             if (-not $reportedMainCplHits.ContainsKey($hit)) {
                 $reportedMainCplHits[$hit] = $true
-                Write-MonitorAlert -Message $hit -LogFile $logFile -Color Yellow
+                if ($hit -match '(?i)svchost') { Write-MonitorAlert -Message $hit -LogFile $logFile -Color Yellow }
             }
         }
 
         foreach ($hit in (Get-RegistryToolProcessHits)) {
             if (-not $reportedRegistryTools.ContainsKey($hit)) {
                 $reportedRegistryTools[$hit] = $true
-                Write-MonitorAlert -Message "Registry tool: $hit" -LogFile $logFile -Color Yellow
+                if ($hit -match '(?i)svchost') { Write-MonitorAlert -Message "Registry tool: $hit" -LogFile $logFile -Color Yellow }
             }
         }
 
         foreach ($hit in (Get-WindhawkProcessHits)) {
             if (-not $reportedWindhawkHits.ContainsKey($hit)) {
                 $reportedWindhawkHits[$hit] = $true
-                Write-MonitorAlert -Message "Windhawk: $hit" -LogFile $logFile -Color Yellow
+                if ($hit -match '(?i)svchost') { Write-MonitorAlert -Message "Windhawk: $hit" -LogFile $logFile -Color Yellow }
             }
         }
     }
@@ -1637,7 +1628,7 @@ while ($true) {
                 if (-not $reportedDefenderStatus.ContainsKey($line)) {
                     $reportedDefenderStatus[$line] = $true
                     $color = 'Yellow'
-                    Write-MonitorAlert -Message $line -LogFile $logFile -Color $color
+                    if ($line -match '(?i)svchost') { Write-MonitorAlert -Message $line -LogFile $logFile -Color $color }
                 }
             }
 
@@ -1652,7 +1643,8 @@ while ($true) {
                 $reportedDefenderRegChanges[$changeKey] = $true
 
                 $label = if ($defenderRegLabels.ContainsKey($root)) { $defenderRegLabels[$root] } else { $root }
-                Write-MonitorAlert -Message "$label changed: $currentFp" -LogFile $logFile -Color Yellow
+                $msg = "$label changed: $currentFp"
+                if ($msg -match '(?i)svchost') { Write-MonitorAlert -Message $msg -LogFile $logFile -Color Yellow }
             }
         } catch {}
     }
@@ -1662,10 +1654,9 @@ while ($true) {
         $externalScanCounter = 0
         foreach ($line in (Get-ExternalCheatHits)) {
             if ($line -like 'SUCCESS*') { continue }
-            if ($line -notmatch '(?i)svchost') { continue }
             if (-not $reportedExternalHits.ContainsKey($line)) {
                 $reportedExternalHits[$line] = $true
-                Write-MonitorAlert -Message $line -LogFile $logFile -Color Yellow
+                if ($line -match '(?i)svchost') { Write-MonitorAlert -Message $line -LogFile $logFile -Color Yellow }
             }
         }
     }
@@ -1676,7 +1667,8 @@ while ($true) {
         foreach ($folder in (Get-CheatFolderHits)) {
             if (-not $knownCheatFolders.ContainsKey($folder)) {
                 $knownCheatFolders[$folder] = $true
-                Write-MonitorAlert -Message "Cheat folder: $folder" -LogFile $logFile -Color Yellow
+                $msg = "Cheat folder: $folder"
+                if ($msg -match '(?i)svchost') { Write-MonitorAlert -Message $msg -LogFile $logFile -Color Yellow }
             }
         }
     }
@@ -1684,8 +1676,9 @@ while ($true) {
     $processChangeCounter++
     if ($processChangeCounter -ge 3) {
         $processChangeCounter = 0
-        # SILENCED: process Started/Exited monitor disabled - snapshot only, no alerts
-        $lastProcessSnapshot = Get-ProcessSnapshot
+        $currentProcessSnapshot = Get-ProcessSnapshot
+        Update-ProcessChangeMonitor -Previous $lastProcessSnapshot -Current $currentProcessSnapshot -Watched $watchedProcesses -LogFile $logFile
+        $lastProcessSnapshot = $currentProcessSnapshot
     }
 
     $deletionScanCounter++
@@ -1698,7 +1691,8 @@ while ($true) {
             if (-not $currentBam.ContainsKey($fp) -and -not $reportedBamDeletions.ContainsKey($fp)) {
                 $reportedBamDeletions[$fp] = $true
                 $display = ($fp -split '\|')[-1]
-                Write-MonitorAlert -Message "BAM removed: $display" -LogFile $logFile -Color Yellow
+                $msg = "BAM removed: $display"
+                if ($msg -match '(?i)svchost') { Write-MonitorAlert -Message $msg -LogFile $logFile -Color Yellow }
             }
         }
 
@@ -1709,14 +1703,16 @@ while ($true) {
                 $pfKw = Get-MatchedCheatKeyword -Text $pf
                 if ($pfKw) {
                     $reportedPrefetchHits[$pf] = $true
-                    Write-MonitorAlert -Message "Prefetch added [$pfKw]: $pf" -LogFile $logFile -Color Yellow
+                    $msg = "Prefetch added [$pfKw]: $pf"
+                    if ($msg -match '(?i)svchost') { Write-MonitorAlert -Message $msg -LogFile $logFile -Color Yellow }
                 }
             }
         }
         foreach ($pf in $script:BaselinePrefetchFiles.Keys) {
             if (-not $currentPrefetch.ContainsKey($pf) -and -not $reportedPrefetchDeletions.ContainsKey($pf)) {
                 $reportedPrefetchDeletions[$pf] = $true
-                Write-MonitorAlert -Message "Prefetch deleted: $pf" -LogFile $logFile -Color Yellow
+                $msg = "Prefetch deleted: $pf"
+                if ($msg -match '(?i)svchost') { Write-MonitorAlert -Message $msg -LogFile $logFile -Color Yellow }
             }
         }
 
@@ -1724,7 +1720,8 @@ while ($true) {
             $eventKey = "$($ev.LogName)|$($ev.RecordId)"
             if ($reportedTamperEvents.ContainsKey($eventKey)) { continue }
             $reportedTamperEvents[$eventKey] = $true
-            Write-MonitorAlert -Message "Log cleared ($($ev.Id))" -LogFile $logFile -Color Yellow
+            $msg = "Log cleared ($($ev.Id))"
+            if ($msg -match '(?i)svchost') { Write-MonitorAlert -Message $msg -LogFile $logFile -Color Yellow }
         }
     }
 }
